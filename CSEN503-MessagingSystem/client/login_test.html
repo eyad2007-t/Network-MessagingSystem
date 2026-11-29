@@ -1,0 +1,74 @@
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<h3 id="status">Not logged in</h3>
+<div id="loginBox">
+  <input id="user" placeholder="username">
+  <input id="pass" placeholder="password" type="password">
+  <button onclick="account('/register')">Register</button>
+  <button onclick="account('/login')">Login</button>
+</div>
+<div id="chatBox" style="display:none">
+  <input id="box" placeholder="type a message">
+  <button onclick="send()">Send</button>
+</div>
+<ul id="log"></ul>
+<script>
+  let token = "";
+  let name = "";
+  let lastId = 0;
+  let ws;
+  const log = document.getElementById("log");
+  const status = document.getElementById("status");
+
+  function add(text) {
+    const li = document.createElement("li");
+    li.textContent = text;
+    log.appendChild(li);
+  }
+
+  async function account(path) {
+    const body = {
+      username: document.getElementById("user").value,
+      password: document.getElementById("pass").value
+    };
+    const response = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const data = await response.json();
+    if (!response.ok) { status.textContent = "Error: " + data.detail; return; }
+    if (path === "/register") { status.textContent = "Registered. Now press Login."; return; }
+    token = data.token;
+    name = data.username;
+    document.getElementById("loginBox").style.display = "none";
+    document.getElementById("chatBox").style.display = "block";
+    connect();
+  }
+
+  function connect() {
+    ws = new WebSocket("ws://" + location.host + "/ws?last_id=" + lastId + "&token=" + token);
+    ws.onopen = () => status.textContent = "Connected as " + name;
+    ws.onclose = (event) => {
+      if (event.code === 1008) {
+        status.textContent = "Login expired. Reload the page and log in again.";
+        return;
+      }
+      status.textContent = "Disconnected, reconnecting...";
+      setTimeout(connect, 2000);
+    };
+    ws.onmessage = (event) => {
+      const data = JSON.parse(event.data);
+      if (data.error) { add("Error: " + data.error); return; }
+      if (data.id <= lastId) return;
+      lastId = data.id;
+      add("[" + data.id + "] " + data.sender + ": " + data.text);
+    };
+  }
+
+  function send() {
+    const box = document.getElementById("box");
+    if (box.value === "") return;
+    ws.send(JSON.stringify({ sender: name, text: box.value }));
+    box.value = "";
+  }
+</script>

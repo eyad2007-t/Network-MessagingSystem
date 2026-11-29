@@ -20,24 +20,29 @@ def root():
 
 
 @app.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket, last_id: int = 0):
+async def websocket_endpoint(websocket: WebSocket, last_id: int = 0, token: str = ""):
+    username = users.username_for(token)
+    if username is None:
+        await websocket.close(code=1008)
+        return
     try:
         await connections.connect(websocket, last_id)
         while True:
-            raw = await websocket.receive_text()  
+            raw = await websocket.receive_text()
             try:
-                sender, text = parse_client_message(raw)
+                _, text = parse_client_message(raw)
             except ValueError:
                 await websocket.send_text(json.dumps({"error": FORMAT_ERROR}))
                 continue
             async with connections.lock:
-                message = build_message(sender, text)
+                message = build_message(username, text)
                 storage.save(message)
                 await connections.send_to_all(message)
     except WebSocketDisconnect:
         pass
     finally:
         connections.disconnect(websocket)
+
 
 @app.get("/test", response_class=HTMLResponse)
 def test_page():

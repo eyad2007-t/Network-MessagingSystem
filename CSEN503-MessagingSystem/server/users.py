@@ -1,7 +1,9 @@
 import hashlib
 import secrets
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from server.storage import db
@@ -10,8 +12,8 @@ router = APIRouter()
 
 db.execute(
     """CREATE TABLE IF NOT EXISTS users (
-           username TEXT PRIMARY KEY,
-           salt     TEXT NOT NULL,
+           username      TEXT PRIMARY KEY,
+           salt          TEXT NOT NULL,
            password_hash TEXT NOT NULL
        )"""
 )
@@ -34,7 +36,7 @@ def username_for(token: str) -> str | None:
 
 
 @router.post("/register")
-def register(data: Credentials):
+async def register(data: Credentials):
     username = data.username.strip()
     if username == "" or data.password == "":
         raise HTTPException(status_code=400, detail="username and password must not be empty")
@@ -50,7 +52,7 @@ def register(data: Credentials):
 
 
 @router.post("/login")
-def login(data: Credentials):
+async def login(data: Credentials):
     username = data.username.strip()
     row = db.execute(
         "SELECT salt, password_hash FROM users WHERE username = ?", (username,)
@@ -60,3 +62,11 @@ def login(data: Credentials):
     token = secrets.token_hex(16)
     tokens[token] = username
     return {"token": token, "username": username}
+
+
+LOGIN_TEST_PAGE = Path(__file__).resolve().parent.parent / "client" / "login_test.html"
+
+
+@router.get("/login-test", response_class=HTMLResponse)
+def login_test_page():
+    return LOGIN_TEST_PAGE.read_text(encoding="utf-8")
