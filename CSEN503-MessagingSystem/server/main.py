@@ -4,12 +4,13 @@ from pathlib import Path
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 
-from server import connections, metrics, storage, users
+from server import connections, http_api, metrics, storage, users
 from server.messages import FORMAT_ERROR, build_message, parse_client_message
 
 app = FastAPI()
 app.include_router(metrics.router)
 app.include_router(users.router)
+app.include_router(http_api.router)
 
 TEST_PAGE = Path(__file__).resolve().parent.parent / "client" / "test.html"
 
