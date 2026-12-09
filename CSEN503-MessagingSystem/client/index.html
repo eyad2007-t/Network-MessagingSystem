@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<!--
+  client/index.html  (Member 2)
+  Mobile-friendly chat page with login, groups, and one separate chat log per group.
+  Open it at http://<laptop-ip>:8000/app
+
+  Messages (contract, with the group-chat additions):
+    client sends : {"sender": "name", "text": "hello", "group": "general"}
+    client sends : {"action": "join", "group": "study"}      (join or create a group)
+    server sends : {"id": 5, "sender": "ali", "text": "hello", "time": "<UTC ISO>", "group": "general"}
+    server sends : {"groups": ["general", "study"]}          (the groups this user is in)
+    server sends : {"error": "..."}
+
+  CLIENT RULES:
+    1. Connect with ?last_id=<highest message id shown>&token=<login token>.
+    2. Skip a received message whose id is not bigger than the last id shown IN ITS GROUP.
+       (Per group, because joining a group later delivers that group's older messages.)
+  The page reconnects 2 seconds after the connection drops.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Team chat</title>
+  <style>
+    :root {
+      --bg: #f3f5f4; --panel: #ffffff; --text: #17211f; --muted: #66736f;
+      --mine: #1f6f5c; --mine-text: #ffffff; --theirs: #e4e9e7;
+      --border: #d5dcd9; --error: #b3261e; --ok: #2e8b57; --badge: #c2410c;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #101615; --panel: #182120; --text: #e6eeec; --muted: #8fa09b;
+        --mine: #2a8a73; --mine-text: #ffffff; --theirs: #223130;
+        --border: #2b3a38; --error: #f2b8b5; --ok: #5fc08a; --badge: #ea7a47;
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      background: var(--bg); color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 16px;
+      padding-top: env(safe-area-inset-top, 0px);
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    [hidden] { display: none !important; }
+    #app { display: flex; flex-direction: column; height: 100%; max-width: 720px; margin: 0 auto; background: var(--panel); }
+
+    /* ----- login screen ----- */
+    #login { display: flex; flex-direction: column; justify-content: center; gap: 12px; height: 100%; padding: 24px; }
+    #login h1 { margin: 0; }
+    #login p { margin: 0; color: var(--muted); }
+    #loginMsg { min-height: 1.2em; color: var(--error); font-size: 0.9rem; }
+    .row { display: flex; gap: 8px; }
+    .row button { flex: 1; }
+
+    /* ----- chat screen ----- */
+    #chat { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+    header { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; border-bottom: 1px solid var(--border); }
+    header h1 { font-size: 1.05rem; margin: 0; }
+    #who { color: var(--muted); font-size: 0.85rem; }
+    #status { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; color: var(--muted); }
+    #dot { width: 10px; height: 10px; border-radius: 50%; background: var(--error); }
+    #dot.online { background: var(--ok); }
+
+    /* group tabs: scroll sideways if there are many */
+    #tabs { display: flex; gap: 6px; padding: 8px 12px; overflow-x: auto; border-bottom: 1px solid var(--border); }
+    .tab { flex: none; padding: 8px 14px; border-radius: 999px; background: var(--theirs); color: var(--text); font-size: 0.95rem; }
+    .tab[aria-selected="true"] { background: var(--mine); color: var(--mine-text); }
+    .badge { display: inline-block; min-width: 1.3em; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--badge); color: #fff; font-size: 0.75rem; text-align: center; }
+    #joinBar { display: flex; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+
+    #logs { flex: 1; min-height: 0; position: relative; }
+    .log { position: absolute; inset: 0; overflow-y: auto; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; }
+    .empty { color: var(--muted); text-align: center; margin: auto; }
+    .msg { max-width: 80%; padding: 8px 12px; border-radius: 14px; background: var(--theirs); overflow-wrap: anywhere; }
+    .msg.mine { align-self: flex-end; background: var(--mine); color: var(--mine-text); }
+    .msg .meta { font-size: 0.75rem; opacity: 0.75; margin-bottom: 2px; }
+    .msg .body { white-space: pre-wrap; }
+
+    #error { color: var(--error); font-size: 0.85rem; padding: 0 16px 6px; min-height: 1.2em; }
+    #form { display: flex; gap: 8px; padding: 10px 16px 12px; border-top: 1px solid var(--border); }
+    input[type="text"], input[type="password"] {
+      flex: 1; min-width: 0; padding: 12px; font-size: 16px; /* 16px stops iPhone zoom on focus */
+      border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text);
+    }
+    button { padding: 12px 18px; font-size: 1rem; border: 0; border-radius: 10px; background: var(--mine); color: var(--mine-text); cursor: pointer; }
+    button.plain { background: var(--theirs); color: var(--text); }
+    button.tab { padding: 8px 14px; border: 0; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    :focus-visible { outline: 2px solid var(--mine); outline-offset: 2px; }
+  </style>
+</head>
+<body>
+<div id="app">
+
+  <!-- Screen 1: login / register -->
+  <div id="login">
+    <h1>Team chat</h1>
+    <p>Log in, or register first if you are new.</p>
+    <input type="text" id="user" placeholder="Username" autocomplete="username" autocapitalize="none">
+    <input type="password" id="pass" placeholder="Password" autocomplete="current-password">
+    <div id="loginMsg"></div>
+    <div class="row">
+      <button id="loginBtn">Log in</button>
+      <button id="registerBtn" class="plain">Register</button>
+    </div>
+  </div>
+
+  <!-- Screen 2: chat -->
+  <div id="chat" hidden>
+    <header>
+      <div><h1 id="title">general</h1><div id="who"></div></div>
+      <div id="status"><span id="dot"></span><span id="statusText">Connecting</span></div>
+    </header>
+    <div id="tabs" role="tablist"></div>
+    <div id="joinBar" hidden>
+      <input type="text" id="groupInput" maxlength="30" placeholder="Group name to join or create" autocomplete="off">
+      <button id="joinBtn">Join</button>
+    </div>
+    <div id="logs"></div>
+    <div id="error"></div>
+    <form id="form" autocomplete="off">
+      <input type="text" id="textInput" placeholder="Type a message" autocomplete="off">
+      <button type="submit" id="sendBtn" disabled>Send</button>
+    </form>
+  </div>
+
+</div>
+
+<script>
+  // ---------- State (plain variables, in memory) ----------
+  let token = "";          // proves who we are; sent when opening the WebSocket
+  let myName = "";
+  let socket = null;
+  let lastId = 0;          // highest message id shown in ANY group (used for ?last_id=)
+  let connectedWithLastId = 0;   // the last_id value used for the current connection
+  let current = "general"; // group whose log is on screen
+  const logs = {};         // group name -> { el: <div>, lastId: number, unread: number }
+  const requestedJoins = new Set();  // groups this page asked to join itself
+  let pendingOpen = "";   // group to switch to once the server confirms our join
+
+  const $ = (id) => document.getElementById(id);
+
+  // ---------- Login / register ----------
+  try { $("user").value = localStorage.getItem("chatUser") || ""; } catch (e) {}
+
+  async function account(path) {
+    const username = $("user").value.trim();
+    const password = $("pass").value;
+    if (!username || !password) { $("loginMsg").textContent = "Enter a username and a password."; return false; }
+    $("loginMsg").textContent = "";
+    let response, data;
+    try {
+      response = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: username, password: password })
+      });
+      data = await response.json();
+    } catch (e) { $("loginMsg").textContent = "Server not reachable."; return false; }
+    if (!response.ok) { $("loginMsg").textContent = data.detail || "Something went wrong."; return false; }
+    if (path === "/login") startChat(data.token, data.username);
+    return true;
+  }
+
+  $("loginBtn").addEventListener("click", () => account("/login"));
+  // Register, then log in straight away so the person does not press two buttons
+  $("registerBtn").addEventListener("click", async () => { if (await account("/register")) account("/login"); });
+  $("pass").addEventListener("keydown", (e) => { if (e.key === "Enter") account("/login"); });
+
+  function startChat(newToken, username) {
+    if (username !== myName) resetChat();   // a different person: forget the old logs
+    token = newToken; myName = username;
+    try { localStorage.setItem("chatUser", username); } catch (e) {}
+    $("pass").value = "";
+    $("login").hidden = true;
+    $("chat").hidden = false;
+    $("who").textContent = "You are " + myName;
+    connect();
+  }
+
+  function resetChat() {
+    $("logs").innerHTML = "";
+    for (const g in logs) delete logs[g];
+    lastId = 0; current = "general"; requestedJoins.clear();
+  }
+
+  // ---------- WebSocket (CLIENT RULE 1) ----------
+  function connect() {
+    const scheme = location.protocol === "https:" ? "wss://" : "ws://";
+    connectedWithLastId = lastId;
+    socket = new WebSocket(scheme + location.host + "/ws?last_id=" + lastId + "&token=" + encodeURIComponent(token));
+    socket.onopen = () => setStatus(true);
+    socket.onmessage = (event) => {
+      let data;
+      try { data = JSON.parse(event.data); } catch (e) { return; }
+      if (data.error) { showError(data.error); return; }
+      if (data.groups) { onGroups(data.groups); return; }
+      onMessage(data);
+    };
+    socket.onclose = (event) => {
+      setStatus(false);
+      if (event.code === 1008) {            // server refused our token (e.g. server restarted)
+        $("chat").hidden = true; $("login").hidden = false;
+        $("loginMsg").textContent = "Session expired. Log in again.";
+        return;
+      }
+      setTimeout(connect, 2000);            // otherwise try again
+    };
+    socket.onerror = () => {};              // onerror is always followed by onclose
+  }
+
+  function setStatus(online) {
+    $("dot").classList.toggle("online", online);
+    $("statusText").textContent = online ? "Connected" : "Reconnecting";
+    $("sendBtn").disabled = !online;
+  }
+
+  function sendJson(obj) {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+    socket.send(JSON.stringify(obj));
+    return true;
+  }
+
+  // ---------- Groups ----------
+  // The server sends the list of our groups when we connect and after each join.
+  function onGroups(list) {
+    for (const g of list) {
+      if (!(g in logs)) {
+        ensureGroup(g);
+        // On a reconnect (connectedWithLastId > 0) the server only sends NEW messages. A group
+        // we have never seen (joined from another device) needs its history: asking to join it
+        // again is harmless and makes the server send that history.
+        if (connectedWithLastId > 0 && !requestedJoins.has(g)) sendJson({ action: "join", group: g });
+      }
+    }
+    renderTabs();
+    // We asked to join a group and the server confirmed: show it.
+    if (pendingOpen && pendingOpen in logs) { openGroup(pendingOpen); pendingOpen = ""; }
+  }
+
+  function ensureGroup(g) {
+    if (g in logs) return logs[g];
+    const el = document.createElement("div");
+    el.className = "log";
+    el.hidden = (g !== current);
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = "No messages yet. Say hello.";
+    el.appendChild(empty);
+    $("logs").appendChild(el);
+    logs[g] = { el: el, lastId: 0, unread: 0 };
+    return logs[g];
+  }
+
+  function renderTabs() {
+    const tabs = $("tabs");
+    tabs.innerHTML = "";
+    for (const g in logs) {
+      const b = document.createElement("button");
+      b.className = "tab";
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", g === current ? "true" : "false");
+      b.textContent = g;
+      if (logs[g].unread > 0) {
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = logs[g].unread;
+        b.appendChild(badge);
+      }
+      b.addEventListener("click", () => openGroup(g));
+      tabs.appendChild(b);
+    }
+    const plus = document.createElement("button");
+    plus.className = "tab";
+    plus.textContent = "+ Join group";
+    plus.addEventListener("click", () => { $("joinBar").hidden = !$("joinBar").hidden; $("groupInput").focus(); });
+    tabs.appendChild(plus);
+  }
+
+  function openGroup(g) {
+    current = g;
+    for (const name in logs) logs[name].el.hidden = (name !== g);
+    logs[g].unread = 0;
+    $("title").textContent = g;
+    renderTabs();
+    logs[g].el.scrollTop = logs[g].el.scrollHeight;
+  }
+
+  function joinGroup() {
+    const g = $("groupInput").value.trim().toLowerCase();
+    if (!g) return;
+    requestedJoins.add(g);
+    if (sendJson({ action: "join", group: g })) {
+      $("groupInput").value = "";
+      $("joinBar").hidden = true;
+      pendingOpen = g;
+    }
+  }
+  $("joinBtn").addEventListener("click", joinGroup);
+  $("groupInput").addEventListener("keydown", (e) => { if (e.key === "Enter") joinGroup(); });
+
+  // ---------- Showing a message (CLIENT RULE 2, per group) ----------
+  function onMessage(m) {
+    if (typeof m.id !== "number") return;
+    const g = m.group || "general";
+    const log = ensureGroup(g);
+    if (m.id <= log.lastId) return;          // already shown in this group: skip (no duplicates)
+    log.lastId = m.id;
+    if (m.id > lastId) lastId = m.id;
+
+    const empty = log.el.querySelector(".empty");
+    if (empty) empty.remove();
+
+    const mine = m.sender === myName;
+    const box = document.createElement("div");
+    box.className = "msg" + (mine ? " mine" : "");
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const t = new Date(m.time);              // server time is UTC; the browser shows local time
+    const clock = isNaN(t) ? "" : t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    meta.textContent = (mine ? "You" : m.sender) + "  " + clock;
+    const body = document.createElement("div");
+    body.className = "body";
+    body.textContent = m.text;               // textContent: a message can never inject HTML
+    box.append(meta, body);
+
+    const nearBottom = log.el.scrollHeight - log.el.scrollTop - log.el.clientHeight < 80;
+    log.el.appendChild(box);
+    if (nearBottom || mine) log.el.scrollTop = log.el.scrollHeight;
+
+    if (g !== current) { log.unread++; renderTabs(); }
+  }
+
+  function showError(text) {
+    $("error").textContent = text;
+    setTimeout(() => { $("error").textContent = ""; }, 4000);
+  }
+
+  // ---------- Sending ----------
+  $("form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const text = $("textInput").value.trim();
+    if (!text) return;
+    // The server decides the real sender from our login; "sender" is only there to match the format.
+    if (sendJson({ sender: myName, text: text, group: current })) {
+      $("textInput").value = "";
+      $("textInput").focus();
+    }
+  });
+</script>
+</body>
+</html>
