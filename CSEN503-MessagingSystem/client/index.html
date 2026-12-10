@@ -13,8 +13,9 @@
 
   CLIENT RULES:
     1. Connect with ?last_id=<highest message id shown>&token=<login token>.
-    2. Skip a received message whose id is not bigger than the last id shown IN ITS GROUP.
-       (Per group, because joining a group later delivers that group's older messages.)
+    2. Show each message id only once (no duplicates), placed in id order inside its group.
+       (Not "skip older ids", because joining a group later delivers that group's older messages,
+       which can arrive after a newer message of the same group.)
   The page reconnects 2 seconds after the connection drops.
 -->
 <html lang="en">
@@ -134,9 +135,10 @@
   let myName = "";
   let socket = null;
   let lastId = 0;          // highest message id shown in ANY group (used for ?last_id=)
+  const shown = new Set(); // ids of every message already on screen, in any group (no duplicates)
   let connectedWithLastId = 0;   // the last_id value used for the current connection
   let current = "general"; // group whose log is on screen
-  const logs = {};         // group name -> { el: <div>, lastId: number, unread: number }
+  const logs = {};         // group name -> { el: <div>, unread: number }
   const requestedJoins = new Set();  // groups this page asked to join itself
   let pendingOpen = "";   // group to switch to once the server confirms our join
 
@@ -183,6 +185,7 @@
   function resetChat() {
     $("logs").innerHTML = "";
     for (const g in logs) delete logs[g];
+    shown.clear();
     lastId = 0; current = "general"; requestedJoins.clear();
   }
 
@@ -250,7 +253,7 @@
     empty.textContent = "No messages yet. Say hello.";
     el.appendChild(empty);
     $("logs").appendChild(el);
-    logs[g] = { el: el, lastId: 0, unread: 0 };
+    logs[g] = { el: el, unread: 0 };
     return logs[g];
   }
 
@@ -301,14 +304,18 @@
   $("joinBtn").addEventListener("click", joinGroup);
   $("groupInput").addEventListener("keydown", (e) => { if (e.key === "Enter") joinGroup(); });
 
-  // ---------- Showing a message (CLIENT RULE 2, per group) ----------
+  // ---------- Showing a message (CLIENT RULE 2) ----------
+  // Every id is shown at most once (no duplicates), and messages are placed in id order
+  // inside their group's log. A newly joined group's history can arrive AFTER a newer
+  // message of that group, so we insert by id instead of always appending at the end.
   function onMessage(m) {
     if (typeof m.id !== "number") return;
+    if (shown.has(m.id)) return;             // already on screen: skip (no duplicates)
+    shown.add(m.id);
+    if (m.id > lastId) lastId = m.id;        // highest id seen, used for ?last_id= on reconnect
+
     const g = m.group || "general";
     const log = ensureGroup(g);
-    if (m.id <= log.lastId) return;          // already shown in this group: skip (no duplicates)
-    log.lastId = m.id;
-    if (m.id > lastId) lastId = m.id;
 
     const empty = log.el.querySelector(".empty");
     if (empty) empty.remove();
@@ -316,6 +323,7 @@
     const mine = m.sender === myName;
     const box = document.createElement("div");
     box.className = "msg" + (mine ? " mine" : "");
+    box.dataset.id = m.id;                   // kept on the element so later messages can be ordered
     const meta = document.createElement("div");
     meta.className = "meta";
     const t = new Date(m.time);              // server time is UTC; the browser shows local time
@@ -327,7 +335,14 @@
     box.append(meta, body);
 
     const nearBottom = log.el.scrollHeight - log.el.scrollTop - log.el.clientHeight < 80;
-    log.el.appendChild(box);
+
+    // Put the message before the first one on screen with a bigger id.
+    // Normally there is none, and insertBefore(box, null) simply appends at the end.
+    let nextBox = null;
+    for (const el of log.el.querySelectorAll(".msg")) {
+      if (Number(el.dataset.id) > m.id) { nextBox = el; break; }
+    }
+    log.el.insertBefore(box, nextBox);
     if (nearBottom || mine) log.el.scrollTop = log.el.scrollHeight;
 
     if (g !== current) { log.unread++; renderTabs(); }
