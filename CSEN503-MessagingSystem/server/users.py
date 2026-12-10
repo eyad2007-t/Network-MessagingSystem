@@ -1,9 +1,7 @@
 import hashlib
 import secrets
-from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from server.storage import db
@@ -64,9 +62,5 @@ async def login(data: Credentials):
     return {"token": token, "username": username}
 
 
-LOGIN_TEST_PAGE = Path(__file__).resolve().parent.parent / "client" / "login_test.html"
 
 
-@router.get("/login-test", response_class=HTMLResponse)
-def login_test_page():
-    return LOGIN_TEST_PAGE.read_text(encoding="utf-8")

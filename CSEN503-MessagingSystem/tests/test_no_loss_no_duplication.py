@@ -65,8 +65,14 @@ def get_token(username):
 
 
 def latest_id(token):
-    messages = http("GET", "/messages?last_id=0", token)
-    return messages[-1]["id"] if messages else 0
+    """The id to start counting from.
+
+    We post one marker message and use ITS id. We cannot read the newest id
+    from GET /messages any more, because that only returns the groups this
+    user is in, so a newer message in another group would give a wrong start.
+    """
+    marker = http("POST", "/messages", token, {"sender": "t", "text": f"TEST-{RUN}-marker"})
+    return marker["id"]
 
 
 def open_ws(token, last_id):
