@@ -72,8 +72,9 @@ def get_token(username):
 
 
 def latest_id(token):
-    messages = http("GET", "/messages?last_id=0", token)
-    return messages[-1]["id"] if messages else 0
+    """Post one marker message and return its id, so the clients start after it.
+    (GET /messages only shows the user's own groups, so it cannot tell us the newest id.)"""
+    return http("POST", "/messages", token, {"sender": "bench", "text": "SCALE-marker"})["id"]
 
 
 def summarize(values):
