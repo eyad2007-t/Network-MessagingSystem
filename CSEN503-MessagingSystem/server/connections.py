@@ -1,3 +1,5 @@
+"""Keeps track of the connected WebSocket clients and sends messages to them.
+"""
 import asyncio
 import json
 
@@ -5,15 +7,19 @@ from fastapi import WebSocket
 
 from server import groups, storage
 
+# Every client that is currently online.
 connected_clients: list[WebSocket] = []
 
 # Which logged-in user owns each connection. Needed to decide who receives a group message.
 client_names: dict[WebSocket, str] = {}
 
+# Only one task at a time may create/send a message or add a new client.
+# This prevents lost messages, duplicates and wrong order.
 lock = asyncio.Lock()
 
 
 async def connect(websocket: WebSocket, last_id: int = 0, username: str = "") -> None:
+    # Finish the WebSocket handshake.
     await websocket.accept()
     async with lock:
         my_groups = groups.groups_of(username)
@@ -28,6 +34,7 @@ async def connect(websocket: WebSocket, last_id: int = 0, username: str = "") ->
     print(f"Client connected. Total: {len(connected_clients)}")
 
 
+# Called when a client's session ends. Safe to call twice.
 def disconnect(websocket: WebSocket) -> None:
     if websocket in connected_clients:
         connected_clients.remove(websocket)
@@ -35,6 +42,7 @@ def disconnect(websocket: WebSocket) -> None:
     print(f"Client disconnected. Total: {len(connected_clients)}")
 
 
+# Called when sending to a client fails.
 def _drop_dead_client(client: WebSocket) -> None:
     if client in connected_clients:
         connected_clients.remove(client)
@@ -57,6 +65,7 @@ async def send_to_members(message: dict) -> None:
     """Send a chat message only to the connected clients that are members of its group."""
     data = json.dumps(message)
     group = message["group"]
+    # Loop over a copy, because dead clients are removed during the loop.
     for client in list(connected_clients):
         if not groups.is_member(client_names.get(client, ""), group):
             continue

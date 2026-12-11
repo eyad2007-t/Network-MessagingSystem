@@ -1,8 +1,14 @@
+"""Stores chat messages (additional feature: persistent database storage).
+
+Every message is written to SQLite (survives a restart) and also kept in a
+list in memory (fast to read when a client reconnects).
+"""
 import sqlite3
 from pathlib import Path
 
 DB_FILE = Path(__file__).resolve().parent.parent / "chat.db"
 
+# One shared connection, also used by users.py and groups.py.
 db = sqlite3.connect(DB_FILE, check_same_thread=False)
 
 db.execute(
@@ -21,16 +27,19 @@ if "group_name" not in columns:
     db.execute("ALTER TABLE messages ADD COLUMN group_name TEXT NOT NULL DEFAULT 'general'")
 db.commit()
 
+# When the server starts, load the saved history into memory.
 messages: list[dict] = [
     {"id": row[0], "sender": row[1], "text": row[2], "time": row[3], "group": row[4]}
     for row in db.execute("SELECT id, sender, text, time, group_name FROM messages ORDER BY id")
 ]
 
 
+# Id of the newest message, or 0 if there are none.
 def last_id() -> int:
     return messages[-1]["id"] if messages else 0
 
 
+# Write to the database first, then add to memory.
 def save(message: dict) -> None:
     db.execute(
         "INSERT INTO messages (id, sender, text, time, group_name) VALUES (?, ?, ?, ?, ?)",
@@ -40,6 +49,7 @@ def save(message: dict) -> None:
     messages.append(message)
 
 
+# Used for offline sync: everything newer than what the client has.
 def messages_after(last_id: int) -> list[dict]:
     return [message for message in messages if message["id"] > last_id]
 

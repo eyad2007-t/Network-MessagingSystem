@@ -1,3 +1,8 @@
+"""The message format: checking what clients send and building what the server sends.
+
+Client sends:  {"sender": ..., "text": ..., "group": ...}
+Server sends:  {"id": ..., "sender": ..., "text": ..., "time": ..., "group": ...}
+"""
 import json
 from datetime import datetime, timezone
 
@@ -8,6 +13,7 @@ FORMAT_ERROR = (
     '("group" is optional)'
 )
 
+# Continue numbering after the saved messages, so ids are never reused.
 next_id = storage.last_id() + 1
 
 
@@ -28,6 +34,8 @@ def parse_client_message(raw: str) -> tuple[str, str, str]:
     return sender, text, group
 
 
+# The server (not the client) sets the id and the time (UTC).
+# Must be called while holding connections.lock.
 def build_message(sender: str, text: str, group: str = groups.GENERAL) -> dict:
     global next_id
     message = {

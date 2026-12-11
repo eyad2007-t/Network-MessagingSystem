@@ -1,3 +1,7 @@
+"""Real-time server metrics.
+
+GET /metrics returns JSON; GET /metrics/page shows it and refreshes every second.
+"""
 import json
 import time
 from datetime import datetime, timedelta, timezone
@@ -11,6 +15,7 @@ router = APIRouter()
 
 START_TIME = time.time()
 
+# Rates are averaged over the last 10 seconds.
 WINDOW_SECONDS = 10
 
 
@@ -20,6 +25,8 @@ def collect_metrics() -> dict:
 
     recent_count = 0
     recent_bytes = 0
+    # Walk from the newest message and stop at the first one older than the window.
+    # bytes = size of each message's JSON once, not multiplied by the receivers.
     for message in reversed(storage.messages):
         created = datetime.fromisoformat(message["time"])
         if created < window_start:
@@ -42,6 +49,7 @@ def metrics_json():
     return collect_metrics()
 
 
+# The page asks for /metrics once per second and redraws the table.
 METRICS_PAGE = """<!DOCTYPE html>
 <html>
 <head>
