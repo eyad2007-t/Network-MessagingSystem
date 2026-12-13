@@ -7,8 +7,7 @@
 
 ## 1. Overview and how to run
 
-- One laptop is the server. Each phone is a client that opens a web page on the same Wi-Fi.
-- Built with Python, FastAPI, uvicorn, SQLite and plain HTML/JavaScript.
+- One laptop is the server. Each phone is a client that opens a web page on the same Wi-Fi. Built with Python, FastAPI, uvicorn, SQLite and plain HTML/JavaScript.
 - Run (Windows):
 
 ```
@@ -20,10 +19,10 @@ pip install -r requirements.txt
 python -m uvicorn server.main:app --host 0.0.0.0 --port 8000 --ws-ping-interval 4 --ws-ping-timeout 4
 ```
 
-- The two `--ws-ping` options make the server notice a dead phone (for example airplane mode) within about 10 seconds instead of about 38 seconds, so the active-connection count drops quickly.
+- The `--ws-ping` options make the server notice a dead phone (airplane mode) within about 10 seconds instead of about 38.
 - Chat page: `http://<laptop-ip>:8000/app` (the IP comes from `ipconfig`). Metrics page: `http://<laptop-ip>:8000/metrics/page`.
-- Tests (server running): `python tests/test_no_loss_no_duplication.py`.
-- Code: `server/main.py` (app, WebSocket), `connections.py` (online clients, lock, sending), `messages.py` (format, validation), `storage.py` (SQLite, history), `users.py` (accounts), `groups.py` and `group_actions.py` (groups), `http_api.py` (HTTP protocol), `metrics.py`; `client/index.html`; `tests/`; `measurements/`.
+- Tests (server running): `python tests/test_no_loss_no_duplication.py` and `python tests/test_direct_chats.py`.
+- Code: `server/` (main, connections, messages, storage, users, groups, group_actions, http_api, metrics), `client/index.html`, `tests/`, `measurements/`.
 
 ## 2. Design decisions by network layer
 
@@ -48,13 +47,13 @@ python -m uvicorn server.main:app --host 0.0.0.0 --port 8000 --ws-ping-interval 
 
 - One long-lived connection: `ws://<host>:8000/ws?last_id=N&token=T`.
 - On connect the server sends `{"groups": [...]}`, then the missed messages (`id > N`) of the user's groups, then live messages.
-- A client sends a chat message or a join request `{"action": "join", "group": "..."}`.
+- A client sends a chat message, a join request `{"action": "join", "group": "..."}`, or a one-to-one chat request `{"action": "dm", "user": "..."}`.
 - Errors come as `{"error": "..."}`. An invalid token is refused (the server closes with code 1008).
 
 **Protocol 2: HTTP request/response (polling)**
 
 - `POST /messages` sends a message and returns the stored message.
-- `GET /messages?last_id=N` returns newer messages of the user's groups.
+- `GET /messages?last_id=N` returns newer messages of the user's groups. `GET /users` lists the other registered users.
 - Header `Authorization: Bearer <token>`. Errors: 400 bad format, 401 bad token, 403 not in the group.
 - An HTTP message is also pushed to WebSocket clients.
 - The chat page uses **WebSocket only** (HTTP is used for register and login). The HTTP message path is used by our tests and measurement scripts. Joining a group is possible only over WebSocket.
@@ -70,7 +69,7 @@ python -m uvicorn server.main:app --host 0.0.0.0 --port 8000 --ws-ping-interval 
 - Creating, saving and sending a message happen under one lock. Client connection and group joining use the same lock.
 - Ids only increase. On reconnect the client sends `last_id`.
 - The page shows each id only once, in id order, and reconnects automatically after 2 seconds.
-- Four automated tests all passed: concurrent senders (WebSocket and HTTP), reconnect catch-up, HTTP polling, and a client's socket closing abruptly.
+- Automated tests: 4 for loss and duplication (concurrent senders over WebSocket and HTTP, reconnect catch-up, HTTP polling, a client's socket closing abruptly) and 5 for one-to-one chats and special characters. All passed in our run on the laptop.
 
 ## 4. Additional features and metrics
 
@@ -81,13 +80,14 @@ python -m uvicorn server.main:app --host 0.0.0.0 --port 8000 --ws-ping-interval 
 - SQLite file `chat.db` holds users, messages and group memberships. Logging in on any device retrieves the full history.
 - Limits: tokens are kept in memory, so a server restart logs everyone out; passwords and tokens cross the Wi-Fi as plain text (no TLS).
 
-**B. Group chat**
+**B. Group chat and one-to-one chats**
 
 - A group is a name (trimmed, lower-case, 1 to 30 characters). Joining a new name creates it. Anyone can join; there are no invitations.
 - Everyone is always in `general`. Only members can post in a group and receive its messages.
 - Joining sends the group's full history to all of that user's connected devices.
-- The page has a separate chat log per group, with unread counts.
-- Limits: anyone can join any group; joining is possible only over WebSocket; the full group history is sent on every join.
+- The page has a separate chat log per group and per user, with unread counts. Enter sends, Shift+Enter adds a new line.
+- One-to-one chat: a private group of exactly two users named `dm:<user>:<user>`, created only by the server when a user taps another user (list from `GET /users`). Both become members at once, even if one is offline, who then receives it on the next connect. Only the two members can join, post or read it (HTTP too). Usernames cannot contain `:`.
+- Limits: anyone can join any normal group; there is no accept step for a one-to-one chat; joining is possible only over WebSocket; the full history is sent on every join.
 
 **Server metrics (core requirement)**
 
@@ -116,7 +116,7 @@ python -m uvicorn server.main:app --host 0.0.0.0 --port 8000 --ws-ping-interval 
 | HTTP polling every 1.0 s | 507.02 | 577.91 | 955.36 | 1018.50 | 1.0 |
 
 - Polling delay is about half of the poll interval (mean divided by interval: 0.57, 0.57, 0.51). Push has no waiting time.
-- A polling client makes about one request per interval whether or not anything is new. Push makes no requests while nothing is sent. Few polls were empty here (4, 0 and 1) only because we send messages all the time; in a quiet chat almost every poll would be empty.
+- A polling client makes about one request per interval whether or not anything is new. Push makes no requests while nothing is sent. In a quiet chat almost every poll would be empty.
 
 **Metric 3: scalability** (WebSocket; 50 counted messages per row; all clients receive every message)
 
@@ -140,12 +140,9 @@ python -m uvicorn server.main:app --host 0.0.0.0 --port 8000 --ws-ping-interval 
 | database OFF (memory only) | 300 | 0.30 | 0.25 | 0.51 | 2.10 |
 
 - Persistence costs about 5.2 ms more per message on average (5.52 ms against 0.30 ms), because every message is written to SQLite before it is sent.
-- In return, messages and accounts survive a server restart, and any device gets the full history after login.
 
 ## 6. Known limits (whole system)
 
 - No encryption: passwords, tokens and messages cross the Wi-Fi as plain text. A server restart logs everyone out (messages and accounts remain).
 - No send confirmation with retry: a message typed just as the connection drops could be lost.
 - The server sends to clients one by one under the lock, so a very slow client can delay the others.
-- There are no private one-to-one chats: a private chat is a two-member group, and anyone can join any group.
-- Measurements were taken on one laptop, without Wi-Fi delay, and the load generator shared the CPU with the server.
