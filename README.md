@@ -2,7 +2,7 @@
 
 **CSEN 503 (Introduction to Communication Networks), GUC, Winter 2026. Instructor: Amr Saber**
 
-- **Team:** Eyad Tarek (64-21253), Aly Hany (65-33312), Omar Walid (64-2861), Eslam Sherif (64-1728)
+- **Team:** Eyad Tarek (64-21253), Aly Hany (65-33312), Omar Wael (64-2861), Eslam Sherif (64-1728)
 - **GitHub:** https://github.com/eyad2007-t/Network-MessagingSystem
 
 ## 1. Overview and how to run
