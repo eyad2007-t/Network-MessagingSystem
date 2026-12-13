@@ -7,6 +7,8 @@ Rules (team decisions, see README):
 - A group is just a name. Joining a group that does not exist creates it.
 - Anyone can join any group by name (no invitations).
 - "general" is the default group. Everybody is always a member of it.
+- A one-to-one chat is a group with exactly two members, named "dm:<user>:<user>"
+  (see dm_name). Only the server creates it, so nobody else can join it.
 - Memberships are saved in the same SQLite database as users and messages,
   so they survive a server restart.
 """
@@ -14,6 +16,7 @@ from server.storage import db
 
 GENERAL = "general"
 MAX_GROUP_LENGTH = 30
+DM_PREFIX = "dm:"      # names that start like this are one-to-one chats
 
 db.execute(
     """CREATE TABLE IF NOT EXISTS memberships (
@@ -35,13 +38,29 @@ def normalize(name) -> str:
     """Return a clean group name, or raise ValueError.
 
     Names are trimmed and lower-cased, so "Study" and "study " are the same group.
+    A one-to-one chat name ("dm:...") is returned exactly as it is, because it
+    contains user names and those are case-sensitive.
     """
     if not isinstance(name, str):
         raise ValueError("group name must be text")
-    name = name.strip().lower()
+    name = name.strip()
+    if name.startswith(DM_PREFIX):
+        return name
+    name = name.lower()
+    if name.startswith(DM_PREFIX):
+        raise ValueError('group names starting with "dm:" are reserved for one-to-one chats')
     if name == "" or len(name) > MAX_GROUP_LENGTH:
         raise ValueError(f"group name must be 1 to {MAX_GROUP_LENGTH} characters")
     return name
+
+
+def is_dm(group: str) -> bool:
+    return group.startswith(DM_PREFIX)
+
+
+def dm_name(user_a: str, user_b: str) -> str:
+    """The name of the one-to-one chat between two users. The same for (a, b) and (b, a)."""
+    return DM_PREFIX + ":".join(sorted([user_a, user_b]))
 
 
 def is_member(username: str, group: str) -> bool:

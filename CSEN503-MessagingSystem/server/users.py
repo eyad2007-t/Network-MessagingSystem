@@ -44,11 +44,23 @@ def username_for(token: str) -> str | None:
     return tokens.get(token)
 
 
+def user_exists(username: str) -> bool:
+    return db.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone() is not None
+
+
+# Every registered user name, used by the page to list the people you can chat with.
+def all_usernames() -> list[str]:
+    return [row[0] for row in db.execute("SELECT username FROM users ORDER BY username")]
+
+
 @router.post("/register")
 async def register(data: Credentials):
     username = data.username.strip()
     if username == "" or data.password == "":
         raise HTTPException(status_code=400, detail="username and password must not be empty")
+    # The name of a one-to-one chat is built as "dm:<user>:<user>", so ":" would make it ambiguous.
+    if ":" in username:
+        raise HTTPException(status_code=400, detail="username must not contain ':'")
     # The ? placeholders keep user input separate from the SQL (no SQL injection).
     if db.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
         raise HTTPException(status_code=400, detail="username already taken")

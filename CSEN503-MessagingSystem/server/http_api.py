@@ -6,6 +6,7 @@ is one request and one response:
 
     POST /messages               send a message
     GET  /messages?last_id=N     fetch every stored message with id > N (polling)
+    GET  /users                  the other registered users (to start a one-to-one chat)
 
 Both use the same JSON message format as the WebSocket path and the same
 stored messages (server/storage.py). A message sent here is also pushed to
@@ -70,6 +71,13 @@ async def send_message(request: Request, authorization: str = Header(default="")
         await connections.send_to_members(message)
 
     return message
+
+
+@router.get("/users")
+async def list_users(authorization: str = Header(default="")):
+    """The names of all other registered users. Needs the same Bearer token."""
+    me = username_from_header(authorization)
+    return [name for name in users.all_usernames() if name != me]
 
 
 @router.get("/messages")

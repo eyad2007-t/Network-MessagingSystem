@@ -7,8 +7,10 @@
   Messages (contract, with the group-chat additions):
     client sends : {"sender": "name", "text": "hello", "group": "general"}
     client sends : {"action": "join", "group": "study"}      (join or create a group)
+    client sends : {"action": "dm", "user": "bob"}           (open a one-to-one chat with bob)
     server sends : {"id": 5, "sender": "ali", "text": "hello", "time": "<UTC ISO>", "group": "general"}
-    server sends : {"groups": ["general", "study"]}          (the groups this user is in)
+    server sends : {"groups": ["general", "study", "dm:alice:bob"]}   (the chats this user is in)
+                   A name that starts with "dm:" is a one-to-one chat; the page shows the other person's name.
     server sends : {"error": "..."}
 
   CLIENT RULES:
@@ -85,6 +87,15 @@
       flex: 1; min-width: 0; padding: 12px; font-size: 16px; /* 16px stops iPhone zoom on focus */
       border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text);
     }
+    textarea {
+      flex: 1; min-width: 0; padding: 12px; font-size: 16px; font-family: inherit; line-height: 1.3;
+      border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text);
+      resize: none; max-height: 120px; overflow-y: auto;
+    }
+    #form { align-items: flex-end; }
+    #userBar { padding: 8px 12px; border-bottom: 1px solid var(--border); }
+    #userList { display: flex; flex-wrap: wrap; gap: 6px; }
+    #userList .note { color: var(--muted); font-size: 0.9rem; }
     button { padding: 12px 18px; font-size: 1rem; border: 0; border-radius: 10px; background: var(--mine); color: var(--mine-text); cursor: pointer; }
     button.plain { background: var(--theirs); color: var(--text); }
     button.tab { padding: 8px 14px; border: 0; }
@@ -119,10 +130,13 @@
       <input type="text" id="groupInput" maxlength="30" placeholder="Group name to join or create" autocomplete="off">
       <button id="joinBtn">Join</button>
     </div>
+    <div id="userBar" hidden>
+      <div id="userList"></div>
+    </div>
     <div id="logs"></div>
     <div id="error"></div>
     <form id="form" autocomplete="off">
-      <input type="text" id="textInput" placeholder="Type a message" autocomplete="off">
+      <textarea id="textInput" rows="1" placeholder="Type a message" autocomplete="off"></textarea>
       <button type="submit" id="sendBtn" disabled>Send</button>
     </form>
   </div>
@@ -141,8 +155,14 @@
   const logs = {};         // group name -> { el: <div>, unread: number }
   const requestedJoins = new Set();  // groups this page asked to join itself
   let pendingOpen = "";   // group to switch to once the server confirms our join
+  let pendingDm = "";     // user whose one-to-one chat to open once the server confirms it
 
   const $ = (id) => document.getElementById(id);
+
+  // A one-to-one chat is a group named "dm:<user>:<user>". We show the OTHER person's name.
+  const isDm = (g) => g.startsWith("dm:");
+  const partnerOf = (g) => g.slice(3).split(":").find((n) => n !== myName) || g;
+  const labelOf = (g) => (isDm(g) ? partnerOf(g) : g);
 
   // ---------- Login / register ----------
   try { $("user").value = localStorage.getItem("chatUser") || ""; } catch (e) {}
@@ -186,7 +206,7 @@
     $("logs").innerHTML = "";
     for (const g in logs) delete logs[g];
     shown.clear();
-    lastId = 0; current = "general"; requestedJoins.clear();
+    lastId = 0; current = "general"; requestedJoins.clear(); pendingDm = "";
   }
 
   // ---------- WebSocket (CLIENT RULE 1) ----------
@@ -241,6 +261,11 @@
     renderTabs();
     // We asked to join a group and the server confirmed: show it.
     if (pendingOpen && pendingOpen in logs) { openGroup(pendingOpen); pendingOpen = ""; }
+    // We asked for a one-to-one chat with someone and the server confirmed: show it.
+    if (pendingDm) {
+      const chat = Object.keys(logs).find((g) => isDm(g) && partnerOf(g) === pendingDm);
+      if (chat) { openGroup(chat); pendingDm = ""; }
+    }
   }
 
   function ensureGroup(g) {
@@ -265,7 +290,7 @@
       b.className = "tab";
       b.setAttribute("role", "tab");
       b.setAttribute("aria-selected", g === current ? "true" : "false");
-      b.textContent = g;
+      b.textContent = isDm(g) ? "@" + partnerOf(g) : g;
       if (logs[g].unread > 0) {
         const badge = document.createElement("span");
         badge.className = "badge";
@@ -275,10 +300,18 @@
       b.addEventListener("click", () => openGroup(g));
       tabs.appendChild(b);
     }
+    const chatBtn = document.createElement("button");
+    chatBtn.className = "tab";
+    chatBtn.textContent = "+ New chat";
+    chatBtn.addEventListener("click", showUsers);
+    tabs.appendChild(chatBtn);
     const plus = document.createElement("button");
     plus.className = "tab";
     plus.textContent = "+ Join group";
-    plus.addEventListener("click", () => { $("joinBar").hidden = !$("joinBar").hidden; $("groupInput").focus(); });
+    plus.addEventListener("click", () => {
+      $("userBar").hidden = true;
+      $("joinBar").hidden = !$("joinBar").hidden; $("groupInput").focus();
+    });
     tabs.appendChild(plus);
   }
 
@@ -286,9 +319,44 @@
     current = g;
     for (const name in logs) logs[name].el.hidden = (name !== g);
     logs[g].unread = 0;
-    $("title").textContent = g;
+    $("title").textContent = labelOf(g);
     renderTabs();
     logs[g].el.scrollTop = logs[g].el.scrollHeight;
+  }
+
+  // ---------- One-to-one chats ----------
+  // Ask the server for the other users (HTTP GET /users) and show one button for each.
+  async function showUsers() {
+    const bar = $("userBar");
+    bar.hidden = !bar.hidden;
+    if (bar.hidden) return;
+    $("joinBar").hidden = true;
+    const list = $("userList");
+    list.innerHTML = "";
+    const note = (text) => { const n = document.createElement("span"); n.className = "note"; n.textContent = text; list.replaceChildren(n); };
+    note("Loading...");
+    let response, names;
+    try {
+      response = await fetch("/users", { headers: { Authorization: "Bearer " + token } });
+      names = await response.json();
+    } catch (e) { note("Could not load the users."); return; }
+    if (!response.ok) { note("Could not load the users."); return; }
+    if (names.length === 0) { note("No other users yet."); return; }
+    list.innerHTML = "";
+    for (const name of names) {
+      const b = document.createElement("button");
+      b.className = "tab";
+      b.textContent = name;
+      b.addEventListener("click", () => startDm(name));
+      list.appendChild(b);
+    }
+  }
+
+  function startDm(name) {
+    if (sendJson({ action: "dm", user: name })) {
+      pendingDm = name;
+      $("userBar").hidden = true;
+    }
   }
 
   function joinGroup() {
@@ -356,12 +424,33 @@
   // ---------- Sending ----------
   $("form").addEventListener("submit", (e) => {
     e.preventDefault();
-    const text = $("textInput").value.trim();
-    if (!text) return;
+    // The text is sent EXACTLY as typed (spaces and new lines included). We only refuse
+    // a message that is empty or only whitespace.
+    const text = $("textInput").value;
+    if (!text.trim()) return;
     // The server decides the real sender from our login; "sender" is only there to match the format.
     if (sendJson({ sender: myName, text: text, group: current })) {
       $("textInput").value = "";
+      autosize();
       $("textInput").focus();
+    }
+  });
+
+  // The message box grows with the text (up to the CSS max-height).
+  function autosize() {
+    const box = $("textInput");
+    box.style.height = "auto";
+    box.style.height = box.scrollHeight + "px";
+  }
+  $("textInput").addEventListener("input", autosize);
+
+  // Enter sends and Shift+Enter starts a new line, like on a computer chat. On a phone
+  // (touch screen) Enter always starts a new line and the Send button sends.
+  const touchDevice = window.matchMedia ? window.matchMedia("(pointer: coarse)").matches : false;
+  $("textInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !touchDevice) {
+      e.preventDefault();
+      $("sendBtn").click();
     }
   });
 </script>
