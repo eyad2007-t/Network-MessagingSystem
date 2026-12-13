@@ -12,12 +12,15 @@
 - Run (Windows):
 
 ```
+git clone https://github.com/eyad2007-t/Network-MessagingSystem.git
+cd Network-MessagingSystem\CSEN503-MessagingSystem
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
-python -m uvicorn server.main:app --host 0.0.0.0 --port 8000
+python -m uvicorn server.main:app --host 0.0.0.0 --port 8000 --ws-ping-interval 4 --ws-ping-timeout 4
 ```
 
+- The two `--ws-ping` options make the server notice a dead phone (for example airplane mode) within about 10 seconds instead of about 38 seconds, so the active-connection count drops quickly.
 - Chat page: `http://<laptop-ip>:8000/app` (the IP comes from `ipconfig`). Metrics page: `http://<laptop-ip>:8000/metrics/page`.
 - Tests (server running): `python tests/test_no_loss_no_duplication.py`.
 - Code: `server/main.py` (app, WebSocket), `connections.py` (online clients, lock, sending), `messages.py` (format, validation), `storage.py` (SQLite, history), `users.py` (accounts), `groups.py` and `group_actions.py` (groups), `http_api.py` (HTTP protocol), `metrics.py`; `client/index.html`; `tests/`; `measurements/`.
@@ -36,6 +39,7 @@ python -m uvicorn server.main:app --host 0.0.0.0 --port 8000
 ## 3. The two application-layer protocols
 
 - **Shared message format** (server to client): `{"id", "sender", "text", "time", "group"}`.
+  - `id`: number of the message, set by the server, starts at 1 and only increases. `sender`: username. `text`: the message. `time`: UTC time set by the server. `group`: the chat the message belongs to.
   - The server sets `id` (a counter that always increases) and `time` (UTC).
   - `sender` comes from the login, not from what the client typed.
   - The client sends `{"sender", "text", "group"}`; `group` is optional (default `general`).
@@ -55,6 +59,12 @@ python -m uvicorn server.main:app --host 0.0.0.0 --port 8000
 - An HTTP message is also pushed to WebSocket clients.
 - The chat page uses **WebSocket only** (HTTP is used for register and login). The HTTP message path is used by our tests and measurement scripts. Joining a group is possible only over WebSocket.
 
+**How the two protocols differ**
+
+- **Connection:** WebSocket keeps one open connection. HTTP opens a new request for every send and every fetch.
+- **Who starts delivery:** WebSocket: the server pushes a message the moment it exists. HTTP: the client must ask (poll) with `last_id`, so a message waits until the next poll.
+- **Cost and delay:** push has no waiting time and no requests while idle; polling delay is about half the interval and costs one request per interval (Section 5). HTTP is simpler (plain request and response) but cannot join groups.
+
 **Why there is no loss, duplication or wrong order**
 
 - Creating, saving and sending a message happen under one lock. Client connection and group joining use the same lock.
@@ -69,6 +79,7 @@ python -m uvicorn server.main:app --host 0.0.0.0 --port 8000
 - `POST /register` and `POST /login` take `{"username", "password"}`. Login returns a random token that both protocols use.
 - Passwords are stored as salted PBKDF2-SHA256 hashes (100,000 iterations), never as plain text.
 - SQLite file `chat.db` holds users, messages and group memberships. Logging in on any device retrieves the full history.
+- Limits: tokens are kept in memory, so a server restart logs everyone out; passwords and tokens cross the Wi-Fi as plain text (no TLS).
 
 **B. Group chat**
 
@@ -76,6 +87,7 @@ python -m uvicorn server.main:app --host 0.0.0.0 --port 8000
 - Everyone is always in `general`. Only members can post in a group and receive its messages.
 - Joining sends the group's full history to all of that user's connected devices.
 - The page has a separate chat log per group, with unread counts.
+- Limits: anyone can join any group; joining is possible only over WebSocket; the full group history is sent on every join.
 
 **Server metrics (core requirement)**
 
@@ -83,7 +95,7 @@ python -m uvicorn server.main:app --host 0.0.0.0 --port 8000
 
 ## 5. Performance evaluation
 
-- All tests ran on **one laptop** (server and test clients together), so they **do not include Wi-Fi delay**. Times are in milliseconds.
+- Setup: **one laptop** (server and test clients together), so results **do not include Wi-Fi delay**. Messages are short plain text (about 10 to 22 characters). Times are in milliseconds.
 
 **Metric 1: latency** (send until the receiver has the message; 100 counted messages; warm-up not counted)
 
@@ -130,11 +142,10 @@ python -m uvicorn server.main:app --host 0.0.0.0 --port 8000
 - Persistence costs about 5.2 ms more per message on average (5.52 ms against 0.30 ms), because every message is written to SQLite before it is sent.
 - In return, messages and accounts survive a server restart, and any device gets the full history after login.
 
-## 6. Known limits
+## 6. Known limits (whole system)
 
-- A server restart logs everyone out (tokens are kept in memory only). Messages and accounts remain.
-- No encryption: passwords, tokens and messages cross the Wi-Fi as plain text.
-- There is no send confirmation with retry: a message typed just as the connection drops could be lost.
+- No encryption: passwords, tokens and messages cross the Wi-Fi as plain text. A server restart logs everyone out (messages and accounts remain).
+- No send confirmation with retry: a message typed just as the connection drops could be lost.
 - The server sends to clients one by one under the lock, so a very slow client can delay the others.
-- Anyone can join any group.
+- There are no private one-to-one chats: a private chat is a two-member group, and anyone can join any group.
 - Measurements were taken on one laptop, without Wi-Fi delay, and the load generator shared the CPU with the server.
